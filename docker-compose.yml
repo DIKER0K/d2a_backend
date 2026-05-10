@@ -1,0 +1,11 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: d2a-transfer-backend
+    ports:
+      - "${BACKEND_PORT:-3055}:8000"
+    env_file:
+      - .env
+    restart: unless-stopped
