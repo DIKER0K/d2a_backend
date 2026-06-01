@@ -1,5 +1,6 @@
 from typing import Optional, Literal
 import math
+import time
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -173,6 +174,14 @@ def is_special_zone(point: tuple[float, float]) -> bool:
 
 def round_price_to_100(price: float) -> int:
     return int(round(price / 100) * 100)
+
+
+_route_cache: dict[str, tuple[float, "RouteCalculateResponse"]] = {}
+ROUTE_CACHE_TTL = 3600
+
+
+def _route_cache_key(from_addr: str, to_addr: str) -> str:
+    return f"{from_addr.strip().lower()}|{to_addr.strip().lower()}"
 
 
 async def geocode_address(address: str) -> tuple[float, float]:
@@ -366,6 +375,14 @@ async def health() -> ApiResponse:
 
 @app.post("/api/calculate-route", response_model=RouteCalculateResponse)
 async def calculate_route(payload: RouteCalculateRequest) -> RouteCalculateResponse:
+    cache_key = _route_cache_key(payload.from_address, payload.to_address)
+    cached = _route_cache.get(cache_key)
+    if cached:
+        cached_at, cached_response = cached
+        if time.time() - cached_at < ROUTE_CACHE_TTL:
+            return cached_response
+        del _route_cache[cache_key]
+
     from_coords = await geocode_address(payload.from_address)
     to_coords = await geocode_address(payload.to_address)
 
@@ -379,7 +396,7 @@ async def calculate_route(payload: RouteCalculateRequest) -> RouteCalculateRespo
         official_distance_km,
     )
 
-    return RouteCalculateResponse(
+    response = RouteCalculateResponse(
         ok=True,
         from_address=payload.from_address,
         to_address=payload.to_address,
@@ -392,6 +409,9 @@ async def calculate_route(payload: RouteCalculateRequest) -> RouteCalculateRespo
         rounded_price=rounded_price,
         zones_note="Расчёт предварительный. Зоны ДНР, ЛНР, Запорожской области, Херсонской области и Крыма определяются упрощённо по региональным координатам. Маршрут на Яндекс.Картах может отличаться, поэтому итоговая стоимость уточняется оператором.",
     )
+
+    _route_cache[cache_key] = (time.time(), response)
+    return response
 
 
 @app.post("/api/order", response_model=ApiResponse)
