@@ -63,8 +63,8 @@ class ApiResponse(BaseModel):
 
 ### Cost Calculator
 
-SPECIAL_RATE = 70
-NORMAL_RATE = 30
+SPECIAL_RATE = 80
+NORMAL_RATE = 32
 
 # Упрощённые прямоугольные зоны.
 # Формат: min_lon, min_lat, max_lon, max_lat
