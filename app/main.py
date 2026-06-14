@@ -205,7 +205,7 @@ async def geocode_address(address: str) -> tuple[float, float]:
     if not features:
         raise HTTPException(
             status_code=404,
-            detail=f"Не удалось найти адрес: {address}",
+            detail=f"Город не найден: {address}. Проверьте правильность написания или оставьте заявку — мы рассчитаем стоимость вручную.",
         )
 
     coordinates = features[0]["geometry"]["coordinates"]
@@ -239,10 +239,7 @@ async def get_route_geometry(
     if response.status_code >= 400:
         raise HTTPException(
             status_code=502,
-            detail={
-                "message": "Ошибка построения маршрута",
-                "ors_response": data,
-            },
+            detail="Не удалось построить маршрут между указанными городами. Оставьте заявку — мы рассчитаем стоимость вручную.",
         )
 
     features = data.get("features", [])
@@ -250,7 +247,7 @@ async def get_route_geometry(
     if not features:
         raise HTTPException(
             status_code=404,
-            detail="Маршрут не найден",
+            detail="Маршрут между указанными городами не найден. Оставьте заявку — мы рассчитаем стоимость вручную.",
         )
 
     feature = features[0]
