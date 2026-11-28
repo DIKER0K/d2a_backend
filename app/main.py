@@ -185,7 +185,7 @@ def _route_cache_key(from_addr: str, to_addr: str) -> str:
 
 
 async def geocode_address(address: str) -> tuple[float, float]:
-    url = "https://api.openrouteservice.org/geocode/search"
+    url = "https://api.heigit.org/pelias/v1/search"
 
     params = {
         "api_key": settings.ors_api_key,
@@ -195,7 +195,14 @@ async def geocode_address(address: str) -> tuple[float, float]:
 
     async with httpx.AsyncClient(timeout=15) as client:
         response = await client.get(url, params=params)
-        data = response.json()
+
+    if response.status_code >= 400:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Сервис геокодинга вернул ошибку {response.status_code}. Оставьте заявку — рассчитаем вручную.",
+        )
+
+    data = response.json()
 
     features = data.get("features", [])
 
@@ -216,7 +223,7 @@ async def get_route_geometry(
     from_coords: tuple[float, float],
     to_coords: tuple[float, float],
 ) -> tuple[list[tuple[float, float]], float]:
-    url = "https://api.openrouteservice.org/v2/directions/driving-car/geojson"
+    url = "https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson"
 
     headers = {
         "Authorization": settings.ors_api_key,
