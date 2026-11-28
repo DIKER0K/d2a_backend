@@ -4,8 +4,14 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: d2a-transfer-backend
-    ports:
-      - "10.10.10.3:${BACKEND_PORT:-3055}:8000"
+    # host-сеть нужна, чтобы видеть локальный xray-прокси (127.0.0.1:10809):
+    # api.telegram.org из РФ недоступен напрямую.
+    network_mode: host
+    command: ["uvicorn", "app.main:app", "--host", "10.10.10.3", "--port", "${BACKEND_PORT:-3055}"]
+    environment:
+      HTTP_PROXY: "http://127.0.0.1:10809"
+      HTTPS_PROXY: "http://127.0.0.1:10809"
+      NO_PROXY: "127.0.0.1,localhost,10.10.10.3"
     env_file:
       - .env
     dns:
