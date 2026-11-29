@@ -1,0 +1,31 @@
+{
+  "id": "2e795009",
+  "created_at": "2026-11-29T14:56:07.630259+00:00",
+  "attempts": 0,
+  "next_retry_at": 0,
+  "last_error": null,
+  "payload": {
+    "channel": "telegram",
+    "test": true,
+    "text": "🚕 Новая заявка D2A-TRANSFER\n\n👤 Имя: ТЕСТ thanks\n📞 Телефон: +79525755150\n\n📍 Адрес подачи: Пенза\n🏁 Адрес назначения: Москва\n\n🕒 Время подачи: 09:00\n📅 День поездки: 02.12.2026\n\n👥 Количество пассажиров: 1\n🧳 Дополнительно: проверка order_id\n\n💰 Расчёт стоимости: не выполнен",
+    "order": {
+      "name": "ТЕСТ thanks",
+      "phone": "+79525755150",
+      "from_address": "Пенза",
+      "to_address": "Москва",
+      "time": "09:00",
+      "date": "02.12.2026",
+      "passengers": "1",
+      "comment": "проверка order_id",
+      "distance_km": null,
+      "special_zone_km": null,
+      "normal_zone_km": null,
+      "special_rate": null,
+      "normal_rate": null,
+      "rounded_price": null,
+      "calculation_note": null
+    }
+  },
+  "message_id": 48,
+  "chat_id": null
+}

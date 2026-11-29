@@ -147,3 +147,14 @@ def stats() -> dict[str, Any]:
         "oldest_pending_minutes": oldest_minutes,
         "last_error": last_error,
     }
+
+def read_record(name: str) -> dict[str, Any]:
+    """Прочитать запись по имени файла (для номера заявки в ответе)."""
+    path = PENDING_DIR / name
+    for candidate in (path, SENT_DIR / name):
+        if candidate.exists():
+            try:
+                return json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return {}
+    return {}

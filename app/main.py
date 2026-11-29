@@ -64,6 +64,7 @@ class OrderRequest(BaseModel):
 class ApiResponse(BaseModel):
     ok: bool
     message: str
+    order_id: Optional[str] = None
 
 
 ### Cost Calculator
@@ -605,7 +606,8 @@ async def create_order(order: OrderRequest, test: bool = False) -> ApiResponse:
         print(f"order {name}: сохранено в очередь — {error[:160]}")
 
     # Клиенту всегда одинаково: проблемы с доставкой его не касаются.
-    return ApiResponse(ok=True, message="Заявка принята")
+    order_id = order_queue.read_record(name).get("id")
+    return ApiResponse(ok=True, message="Заявка принята", order_id=order_id)
 
 
 async def send_review_to_telegram(payload: dict) -> tuple[bool, str, Optional[int]]:
