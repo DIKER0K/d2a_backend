@@ -534,7 +534,9 @@ async def start_order_worker() -> None:
 
 class ReviewRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=60)
-    city: str = Field("", max_length=80)
+    city_from: str = Field("", max_length=80)
+    city_to: str = Field("", max_length=80)
+    city: str = Field("", max_length=160)
     rating: int = Field(5, ge=1, le=5)
     text: str = Field(..., min_length=40, max_length=1000)
     agreement: bool = True
@@ -568,7 +570,9 @@ def build_review_message(review: dict) -> str:
         "",
         f"👤 {review.get('name', '')}",
     ]
-    if review.get("city"):
+    if review.get("city_from") or review.get("city_to"):
+        lines.append(f"📍 Откуда: {review.get('city_from') or '—'} → Куда: {review.get('city_to') or '—'}")
+    elif review.get("city"):
         lines.append(f"📍 {review['city']}")
     lines += [
         f"{stars(review.get('rating', 5))}",
@@ -640,7 +644,9 @@ async def create_review(review: ReviewRequest, request: Request) -> ApiResponse:
 
     record = {
         "name": review.name.strip(),
-        "city": review.city.strip(),
+        "city_from": review.city_from.strip(),
+        "city_to": review.city_to.strip(),
+        "city": f"{review.city_from.strip()} — {review.city_to.strip()}".strip(" —"),
         "rating": review.rating,
         "text": review.text.strip(),
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -671,6 +677,8 @@ async def list_reviews(limit: int = 12) -> dict:
             "id": r.get("id"),
             "name": r.get("name", ""),
             "city": r.get("city", ""),
+            "city_from": r.get("city_from", ""),
+            "city_to": r.get("city_to", ""),
             "rating": r.get("rating", 5),
             "text": r.get("text", ""),
             "created_at": r.get("published_at") or r.get("created_at", ""),
