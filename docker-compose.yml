@@ -17,4 +17,7 @@ services:
     dns:
       - 8.8.8.8
       - 1.1.1.1
+    volumes:
+      # заявки переживают перезапуск и пересборку контейнера
+      - ./orders:/app/orders
     restart: unless-stopped

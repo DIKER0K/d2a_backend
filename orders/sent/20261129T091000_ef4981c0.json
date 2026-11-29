@@ -1,0 +1,28 @@
+{
+  "id": "ef4981c0",
+  "created_at": "2026-11-29T09:10:00.968016+00:00",
+  "attempts": 0,
+  "next_retry_at": 0,
+  "last_error": null,
+  "payload": {
+    "channel": "telegram",
+    "text": "🚕 Новая заявка D2A-TRANSFER\n\n👤 Имя: Тест очереди 1\n📞 Телефон: +79525755150\n\n📍 Адрес подачи: Луганск\n🏁 Адрес назначения: Донецк\n\n🕒 Время подачи: 10:00\n📅 День поездки: 30.11.2026\n\n👥 Количество пассажиров: 1\n🧳 Дополнительно: проверка обычной отправки\n\n💰 Расчёт стоимости: не выполнен",
+    "order": {
+      "name": "Тест очереди 1",
+      "phone": "+79525755150",
+      "from_address": "Луганск",
+      "to_address": "Донецк",
+      "time": "10:00",
+      "date": "30.11.2026",
+      "passengers": "1",
+      "comment": "проверка обычной отправки",
+      "distance_km": null,
+      "special_zone_km": null,
+      "normal_zone_km": null,
+      "special_rate": null,
+      "normal_rate": null,
+      "rounded_price": null,
+      "calculation_note": null
+    }
+  }
+}

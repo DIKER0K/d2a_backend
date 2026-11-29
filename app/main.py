@@ -1,7 +1,9 @@
 from typing import Optional, Literal
+import asyncio
 import math
 import time
 import httpx
+from app import order_queue
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -12,6 +14,7 @@ import re
 class Settings(BaseSettings):
     telegram_bot_token: str
     telegram_chat_id: str
+    test_chat_id: str = ""
     frontend_origin: str = "http://localhost:5173"
     ors_api_key: str
 
@@ -418,40 +421,115 @@ async def calculate_route(payload: RouteCalculateRequest) -> RouteCalculateRespo
     return response
 
 
-@app.post("/api/order", response_model=ApiResponse)
-async def create_order(order: OrderRequest) -> ApiResponse:
-    message = build_telegram_message(order)
+TEST_CHAT_OVERRIDE = order_queue.BASE_DIR / ".test_chat_id"
 
+
+def chat_id_for(payload: dict) -> str:
+    """Тестовые заявки уходят в отдельный чат, боевые — владельцу."""
+    if not payload.get("test"):
+        return settings.telegram_chat_id
+    # Telegram мог мигрировать группу в супергруппу и сменить id — берём актуальный.
+    try:
+        override = TEST_CHAT_OVERRIDE.read_text(encoding="utf-8").strip()
+        if override:
+            return override
+    except OSError:
+        pass
+    return settings.test_chat_id or settings.telegram_chat_id
+
+
+async def send_order_to_telegram(payload: dict) -> tuple[bool, str, Optional[int]]:
+    """Отправить текст заявки в Telegram. Возвращает (успех, описание ошибки)."""
     telegram_url = (
         f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
     )
-
-    payload = {
-        "chat_id": settings.telegram_chat_id,
-        "text": message,
+    body = {
+        "chat_id": chat_id_for(payload),
+        "text": payload.get("text", ""),
     }
 
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.post(telegram_url, json=payload)
+            response = await client.post(telegram_url, json=body)
             data = response.json()
-
-    except httpx.HTTPError as error:
-        print("Telegram HTTP error:", repr(error))
-        raise HTTPException(
-            status_code=502,
-            detail="Не удалось подключиться к Telegram",
-        )
-
-    print("Telegram response:", data)
+    except Exception as error:  # сеть, прокси, таймаут, битый JSON
+        return False, repr(error), None
 
     if not data.get("ok"):
-        raise HTTPException(
-            status_code=502,
-            detail=data,
-        )
+        migrated = (data.get("parameters") or {}).get("migrate_to_chat_id")
+        if migrated:
+            # Чат стал супергруппой: запоминаем новый id и сразу повторяем.
+            try:
+                TEST_CHAT_OVERRIDE.parent.mkdir(parents=True, exist_ok=True)
+                TEST_CHAT_OVERRIDE.write_text(str(migrated), encoding="utf-8")
+            except OSError as error:
+                print("order: не удалось сохранить новый chat_id:", repr(error))
+            body["chat_id"] = migrated
+            try:
+                async with httpx.AsyncClient(timeout=10) as client:
+                    response = await client.post(telegram_url, json=body)
+                    data = response.json()
+            except Exception as error:
+                return False, repr(error)
+            if data.get("ok"):
+                return True, "", (data.get("result") or {}).get("message_id")
+        return False, str(data)[:300], None
 
-    return ApiResponse(
-        ok=True,
-        message="Заявка успешно отправлена",
-    )
+    return True, "", (data.get("result") or {}).get("message_id")
+
+
+async def process_pending_orders() -> None:
+    """Дослать заявки, которым подошло время попытки."""
+    for name, record in order_queue.due_pending():
+        ok, error, message_id = await send_order_to_telegram(record.get("payload", {}))
+        if ok:
+            order_queue.mark_sent(name, message_id)
+            print(f"order {name}: дослано после {record.get('attempts', 0)} попыток")
+        else:
+            order_queue.register_failure(name, record, error)
+            print(f"order {name}: попытка не удалась — {error[:160]}")
+
+
+async def retry_worker() -> None:
+    while True:
+        try:
+            await process_pending_orders()
+        except Exception as error:
+            print("order worker:", repr(error))
+        await asyncio.sleep(30)
+
+
+@app.on_event("startup")
+async def start_order_worker() -> None:
+    order_queue.ensure_dirs()
+    asyncio.create_task(retry_worker())
+    print("order worker: запущен, каталог", order_queue.BASE_DIR)
+
+
+@app.post("/api/order", response_model=ApiResponse)
+async def create_order(order: OrderRequest, test: bool = False) -> ApiResponse:
+    # Сначала на диск — заявка не может потеряться, даже если связи нет.
+    payload = {
+        "channel": "telegram",
+        "test": bool(test),
+        "text": build_telegram_message(order),
+        "order": order.model_dump(),
+    }
+    name = order_queue.enqueue(payload)
+
+    ok, error, message_id = await send_order_to_telegram(payload)
+
+    if ok:
+        order_queue.mark_sent(name, message_id)
+        print(f"order {name}: отправлено сразу")
+    else:
+        order_queue.register_failure(name, {"attempts": 0}, error)
+        print(f"order {name}: сохранено в очередь — {error[:160]}")
+
+    # Клиенту всегда одинаково: проблемы с доставкой его не касаются.
+    return ApiResponse(ok=True, message="Заявка принята")
+
+
+@app.get("/api/orders/stats")
+async def orders_stats() -> dict:
+    return order_queue.stats()
