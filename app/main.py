@@ -2,9 +2,10 @@ from typing import Optional, Literal
 import asyncio
 import math
 import time
+from datetime import datetime, timezone
 import httpx
-from app import order_queue
-from fastapi import FastAPI, HTTPException
+from app import order_queue, reviews as reviews_store
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings
@@ -15,6 +16,7 @@ class Settings(BaseSettings):
     telegram_bot_token: str
     telegram_chat_id: str
     test_chat_id: str = ""
+    telegram_webhook_secret: str = ""
     frontend_origin: str = "http://localhost:5173"
     ors_api_key: str
 
@@ -490,20 +492,92 @@ async def process_pending_orders() -> None:
             print(f"order {name}: попытка не удалась — {error[:160]}")
 
 
+async def process_pending_reviews() -> None:
+    """Дослать отзывы, которые не ушли в Telegram."""
+    for name, record in reviews_store.due_pending():
+        if record.get("message_id"):
+            continue
+        review = dict(record.get("review") or {})
+        review["id"] = record.get("id")
+        payload = {"id": record.get("id"), "text": build_review_message(review)}
+        ok, error, message_id = await send_review_to_telegram(payload)
+        if ok:
+            reviews_store.mark_sent(name, message_id)
+            print(f"review {record.get('id')}: дослан на модерацию")
+        else:
+            reviews_store.register_failure(name, error)
+            print(f"review {record.get('id')}: попытка не удалась — {error[:120]}")
+
+
 async def retry_worker() -> None:
     while True:
         try:
             await process_pending_orders()
         except Exception as error:
             print("order worker:", repr(error))
+        try:
+            await process_pending_reviews()
+        except Exception as error:
+            print("review worker:", repr(error))
         await asyncio.sleep(30)
 
 
 @app.on_event("startup")
 async def start_order_worker() -> None:
     order_queue.ensure_dirs()
+    reviews_store.ensure_dirs()
     asyncio.create_task(retry_worker())
     print("order worker: запущен, каталог", order_queue.BASE_DIR)
+
+
+
+
+class ReviewRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=60)
+    city: str = Field("", max_length=80)
+    rating: int = Field(5, ge=1, le=5)
+    text: str = Field(..., min_length=40, max_length=1000)
+    agreement: bool = True
+    website: str = ""  # honeypot: у людей пустое
+
+
+REVIEW_RATE_LIMIT = {}
+REVIEW_RATE_WINDOW = 3600
+REVIEW_RATE_MAX = 3
+
+
+def review_rate_ok(ip: str) -> bool:
+    now = time.time()
+    hits = [t for t in REVIEW_RATE_LIMIT.get(ip, []) if now - t < REVIEW_RATE_WINDOW]
+    if len(hits) >= REVIEW_RATE_MAX:
+        REVIEW_RATE_LIMIT[ip] = hits
+        return False
+    hits.append(now)
+    REVIEW_RATE_LIMIT[ip] = hits
+    return True
+
+
+def stars(rating: int) -> str:
+    rating = max(1, min(5, int(rating)))
+    return "★" * rating + "☆" * (5 - rating)
+
+
+def build_review_message(review: dict) -> str:
+    lines = [
+        "📝 Новый отзыв на сайте",
+        "",
+        f"👤 {review.get('name', '')}",
+    ]
+    if review.get("city"):
+        lines.append(f"📍 {review['city']}")
+    lines += [
+        f"{stars(review.get('rating', 5))}",
+        "",
+        review.get("text", ""),
+        "",
+        f"id: {review.get('id', '')}",
+    ]
+    return "\n".join(lines)
 
 
 @app.post("/api/order", response_model=ApiResponse)
@@ -528,6 +602,130 @@ async def create_order(order: OrderRequest, test: bool = False) -> ApiResponse:
 
     # Клиенту всегда одинаково: проблемы с доставкой его не касаются.
     return ApiResponse(ok=True, message="Заявка принята")
+
+
+async def send_review_to_telegram(payload: dict) -> tuple[bool, str, Optional[int]]:
+    url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
+    body = {
+        "chat_id": chat_id_for({"test": False}),
+        "text": payload.get("text", ""),
+        "reply_markup": {
+            "inline_keyboard": [[
+                {"text": "✅ Опубликовать", "callback_data": f"pub:{payload.get('id', '')}"},
+                {"text": "❌ Отклонить", "callback_data": f"rej:{payload.get('id', '')}"},
+            ]]
+        },
+    }
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(url, json=body)
+            data = response.json()
+    except Exception as error:
+        return False, repr(error), None
+
+    if not data.get("ok"):
+        return False, str(data)[:300], None
+    return True, "", (data.get("result") or {}).get("message_id")
+
+
+@app.post("/api/review", response_model=ApiResponse)
+async def create_review(review: ReviewRequest, request: Request) -> ApiResponse:
+    if review.website:
+        # honeypot: бот заполнил скрытое поле — тихо принимаем и не пересылаем
+        return ApiResponse(ok=True, message="Спасибо, отзыв отправлен на проверку")
+
+    ip = (request.client.host if request.client else "unknown")
+    if not review_rate_ok(ip):
+        raise HTTPException(status_code=429, detail="Слишком много отзывов, попробуйте позже")
+
+    record = {
+        "name": review.name.strip(),
+        "city": review.city.strip(),
+        "rating": review.rating,
+        "text": review.text.strip(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    name = reviews_store.enqueue(record)
+    found = reviews_store.find_pending_by_name(name)
+    payload = {}
+    if found:
+        _, stored = found
+        payload = {"id": stored.get("id"), "text": build_review_message({**record, "id": stored.get("id")})}
+
+    ok, error, message_id = await send_review_to_telegram(payload)
+    if ok:
+        reviews_store.mark_sent(name, message_id)
+        print(f"review {payload.get('id')}: отправлен на модерацию")
+    else:
+        reviews_store.register_failure(name, error)
+        print(f"review: не отправлен — {error[:160]}")
+
+    return ApiResponse(ok=True, message="Спасибо, отзыв отправлен на проверку")
+
+
+@app.get("/api/reviews")
+async def list_reviews(limit: int = 12) -> dict:
+    items = reviews_store.read_published()[:limit]
+    public = [
+        {
+            "id": r.get("id"),
+            "name": r.get("name", ""),
+            "city": r.get("city", ""),
+            "rating": r.get("rating", 5),
+            "text": r.get("text", ""),
+            "created_at": r.get("published_at") or r.get("created_at", ""),
+        }
+        for r in items
+    ]
+    return {"count": len(public), "reviews": public}
+
+
+@app.post("/api/telegram/webhook")
+async def telegram_webhook(request: Request, secret: str = "") -> dict:
+    if settings.telegram_webhook_secret and secret != settings.telegram_webhook_secret:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    try:
+        update = await request.json()
+    except Exception:
+        return {"ok": True}
+
+    callback = update.get("callback_query")
+    if not callback:
+        return {"ok": True}
+
+    message = callback.get("message") or {}
+    chat_id = str((message.get("chat") or {}).get("id", ""))
+    allowed = {str(settings.telegram_chat_id), str(settings.test_chat_id)}
+    if chat_id not in allowed:
+        return {"ok": True}
+
+    data = str(callback.get("data", ""))
+    if ":" not in data:
+        return {"ok": True}
+    action, review_id = data.split(":", 1)
+
+    text = ""
+    if action == "pub":
+        published = reviews_store.publish(review_id)
+        text = "✅ Отзыв опубликован на сайте" if published else "⚠️ Отзыв не найден в очереди"
+    elif action == "rej":
+        rejected = reviews_store.reject(review_id)
+        text = "❌ Отзыв отклонён" if rejected else "⚠️ Отзыв не найден в очереди"
+    else:
+        return {"ok": True}
+
+    url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/"
+    payload = {"chat_id": chat_id, "message_id": message.get("message_id"),
+               "text": (message.get("text") or "") + "\n\n" + text}
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            await client.post(url + "editMessageText", json={**payload, "reply_markup": {"inline_keyboard": []}})
+            await client.post(url + "answerCallbackQuery", json={"callback_query_id": callback.get("id"), "text": text})
+    except Exception as error:
+        print("webhook: не удалось обновить сообщение:", repr(error))
+
+    return {"ok": True}
 
 
 @app.get("/api/orders/stats")

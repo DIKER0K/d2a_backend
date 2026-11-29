@@ -1,0 +1,31 @@
+{
+  "id": "6bdff34a",
+  "created_at": "2026-11-29T12:07:56.909273+00:00",
+  "attempts": 0,
+  "next_retry_at": 0,
+  "last_error": null,
+  "payload": {
+    "channel": "telegram",
+    "test": true,
+    "text": "🚕 Новая заявка D2A-TRANSFER\n\n👤 Имя: ТЕСТ деплоя\n📞 Телефон: +79525755150\n\n📍 Адрес подачи: Мариуполь\n🏁 Адрес назначения: Ростов-на-Дону\n\n🕒 Время подачи: 10:00\n📅 День поездки: 01.12.2026\n\n👥 Количество пассажиров: 1\n🧳 Дополнительно: проверка после деплоя\n\n💰 Расчёт стоимости: не выполнен",
+    "order": {
+      "name": "ТЕСТ деплоя",
+      "phone": "+79525755150",
+      "from_address": "Мариуполь",
+      "to_address": "Ростов-на-Дону",
+      "time": "10:00",
+      "date": "01.12.2026",
+      "passengers": "1",
+      "comment": "проверка после деплоя",
+      "distance_km": null,
+      "special_zone_km": null,
+      "normal_zone_km": null,
+      "special_rate": null,
+      "normal_rate": null,
+      "rounded_price": null,
+      "calculation_note": null
+    }
+  },
+  "message_id": 47,
+  "chat_id": null
+}

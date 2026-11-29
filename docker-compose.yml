@@ -20,4 +20,5 @@ services:
     volumes:
       # заявки переживают перезапуск и пересборку контейнера
       - ./orders:/app/orders
+      - ./reviews:/app/reviews
     restart: unless-stopped
