@@ -190,39 +190,83 @@ def _route_cache_key(from_addr: str, to_addr: str) -> str:
     return f"{from_addr.strip().lower()}|{to_addr.strip().lower()}"
 
 
-async def geocode_address(address: str) -> tuple[float, float]:
+def _address_variants(address: str) -> list[str]:
+    """Варианты запроса к геокодеру: как есть и без сокращений (г., обл., район)."""
+    cleaned = re.sub(
+        r"\b(г\.?|гор\.?|город|обл\.?|область|р-н|район|п\.?|пос\.?|посёлок|поселок|"
+        r"с\.?|село|д\.?|деревня|ул\.?|улица|д\.?\s*\d+)\b",
+        " ",
+        address,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,")
+    variants = [address.strip()]
+    if cleaned and cleaned.lower() != address.strip().lower():
+        variants.append(cleaned)
+    return variants
+
+
+async def _pelias_geocode(address: str) -> tuple[float, float] | None:
+    """Pelias: только уверенные совпадения. Fallback-ответы («Staraya» в Красноярске
+    вместо «Старая Русса») отбрасываем — из-за них считались маршруты на 4700 км."""
     url = "https://api.heigit.org/pelias/v1/search"
-
-    params = {
-        "api_key": settings.ors_api_key,
-        "text": address,
-        "size": 1,
-    }
-
-    async with httpx.AsyncClient(timeout=15) as client:
-        response = await client.get(url, params=params)
-
+    params = {"api_key": settings.ors_api_key, "text": address, "size": 1}
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.get(url, params=params)
+    except httpx.HTTPError:
+        return None
     if response.status_code >= 400:
-        raise HTTPException(
-            status_code=502,
-            detail=f"Сервис геокодинга вернул ошибку {response.status_code}. Оставьте заявку — рассчитаем вручную.",
-        )
-
-    data = response.json()
-
-    features = data.get("features", [])
-
-    print("GEOCODE ADDRESS:", address)
-    print("GEOCODE RESPONSE:", data)
-
+        return None
+    features = (response.json() or {}).get("features") or []
     if not features:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Город не найден: {address}. Проверьте правильность написания или оставьте заявку — мы рассчитаем стоимость вручную.",
-        )
+        return None
+    feature = features[0]
+    props = feature.get("properties") or {}
+    confidence = float(props.get("confidence") or 0)
+    if props.get("match_type") == "fallback" or confidence < 0.8:
+        print(f"GEOCODE pelias: {address!r} -> отброшен ({props.get('name')}, {props.get('region')}, conf={confidence})")
+        return None
+    lon, lat = feature["geometry"]["coordinates"][:2]
+    return lon, lat
 
-    coordinates = features[0]["geometry"]["coordinates"]
-    return coordinates[0], coordinates[1]
+
+async def _nominatim_geocode(address: str) -> tuple[float, float] | None:
+    """Nominatim (OSM): лучше находит русские города с районами и областями."""
+    url = "https://nominatim.openstreetmap.org/search"
+    params = {"q": address, "format": "jsonv2", "limit": 1, "countrycodes": "ru"}
+    headers = {"User-Agent": "D2A-TRANSFER/1.0 (d2a-transfer.ru)"}
+    try:
+        async with httpx.AsyncClient(timeout=15, headers=headers) as client:
+            response = await client.get(url, params=params)
+    except httpx.HTTPError:
+        return None
+    if response.status_code >= 400:
+        return None
+    data = response.json() or []
+    if not data:
+        return None
+    return float(data[0]["lon"]), float(data[0]["lat"])
+
+
+async def geocode_address(address: str) -> tuple[float, float]:
+    """Адрес → координаты (lon, lat). Сначала Pelias с проверкой качества, затем OSM."""
+    for query in _address_variants(address):
+        coords = await _pelias_geocode(query)
+        if coords:
+            return coords
+        coords = await _nominatim_geocode(query)
+        if coords:
+            print(f"GEOCODE nominatim: {address!r} -> {coords}")
+            return coords
+
+    raise HTTPException(
+        status_code=404,
+        detail=(
+            f"Не удалось точно определить адрес: {address}. "
+            "Проверьте написание или оставьте заявку — рассчитаем вручную."
+        ),
+    )
 
 
 async def get_route_geometry(
