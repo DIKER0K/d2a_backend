@@ -206,6 +206,22 @@ def _address_variants(address: str) -> list[str]:
     return variants
 
 
+def _expected_region(address: str) -> str | None:
+    """Маркер региона из адреса: 'Тамбовская обл.' -> 'тамбовск'.
+
+    Нужен, чтобы не принять одноимённый населённый пункт из другого региона.
+    """
+    match = re.search(
+        r"([А-Яа-яЁё-]{3,})\s+(обл\.?|область|край|республик\w*|АО|автономн\w+\s+округ)",
+        address,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return None
+    stem = match.group(1).lower()
+    return stem[:6] if len(stem) >= 6 else stem
+
+
 async def _pelias_geocode(address: str) -> tuple[float, float] | None:
     """Pelias: только уверенные совпадения. Fallback-ответы («Staraya» в Красноярске
     вместо «Старая Русса») отбрасываем — из-за них считались маршруты на 4700 км."""
@@ -231,10 +247,19 @@ async def _pelias_geocode(address: str) -> tuple[float, float] | None:
     return lon, lat
 
 
-async def _nominatim_geocode(address: str) -> tuple[float, float] | None:
-    """Nominatim (OSM): лучше находит русские города с районами и областями."""
+async def _nominatim_geocode(address: str, expected_region: str | None = None) -> tuple[float, float] | None:
+    """Nominatim (OSM): лучше находит русские города с районами и областями.
+
+    Если в адресе назван регион — принимаем только совпадение из этого региона.
+    """
     url = "https://nominatim.openstreetmap.org/search"
-    params = {"q": address, "format": "jsonv2", "limit": 1, "countrycodes": "ru"}
+    params = {
+        "q": address,
+        "format": "jsonv2",
+        "limit": 5,
+        "countrycodes": "ru",
+        "addressdetails": 1,
+    }
     headers = {"User-Agent": "D2A-TRANSFER/1.0 (d2a-transfer.ru)"}
     try:
         async with httpx.AsyncClient(timeout=15, headers=headers) as client:
@@ -244,18 +269,44 @@ async def _nominatim_geocode(address: str) -> tuple[float, float] | None:
     if response.status_code >= 400:
         return None
     data = response.json() or []
-    if not data:
+    # приоритет населённым пунктам, а не аэродромам и зданиям с тем же именем
+    preference = {
+        "city": 0,
+        "town": 0,
+        "village": 1,
+        "administrative": 1,
+        "municipality": 2,
+        "locality": 2,
+        "hamlet": 2,
+        "suburb": 3,
+    }
+    candidates = []
+    for item in data:
+        display = (item.get("display_name") or "").lower()
+        if expected_region and expected_region not in display:
+            print(f"GEOCODE nominatim: {address!r} -> отброшен ({display[:60]})")
+            continue
+        candidates.append(item)
+    if not candidates:
         return None
-    return float(data[0]["lon"]), float(data[0]["lat"])
+    best = min(candidates, key=lambda it: preference.get(it.get("type", ""), 9))
+    return float(best["lon"]), float(best["lat"])
 
 
 async def geocode_address(address: str) -> tuple[float, float]:
-    """Адрес → координаты (lon, lat). Сначала Pelias с проверкой качества, затем OSM."""
+    """Адрес → координаты (lon, lat).
+
+    Если в адресе указан регион — идём в Nominatim (он сверяет регион по названию),
+    иначе сначала Pelias с проверкой уверенности, потом Nominatim.
+    """
+    region = _expected_region(address)
+
     for query in _address_variants(address):
-        coords = await _pelias_geocode(query)
-        if coords:
-            return coords
-        coords = await _nominatim_geocode(query)
+        if region is None:
+            coords = await _pelias_geocode(query)
+            if coords:
+                return coords
+        coords = await _nominatim_geocode(query, region)
         if coords:
             print(f"GEOCODE nominatim: {address!r} -> {coords}")
             return coords
